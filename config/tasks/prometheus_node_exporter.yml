@@ -1,8 +1,21 @@
 ---
 - name: prometheus node_exporter | download release archive from github.com
   become: yes
+  get_url:
+    url: "https://github.com/prometheus/node_exporter/releases/download/v{{ prometheus_node_exporter_version }}/node_exporter-{{ prometheus_node_exporter_version }}.linux-{{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' if ansible_architecture == 'aarch64' else ansible_architecture }}.tar.gz"
+    dest: "/tmp/node_exporter-{{ prometheus_node_exporter_version }}.tar.gz"
+    mode: '0644'
+    timeout: 60
+    force: yes
+  retries: 3
+  delay: 5
+  register: download_result
+  until: download_result is succeeded
+
+- name: prometheus node_exporter | extract archive
+  become: yes
   unarchive:
-    src: "https://github.com/prometheus/node_exporter/releases/download/v{{prometheus_node_exporter_version}}/node_exporter-{{prometheus_node_exporter_version}}.linux-{{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' if ansible_architecture == 'aarch64' else ansible_architecture }}.tar.gz"
+    src: "/tmp/node_exporter-{{ prometheus_node_exporter_version }}.tar.gz"
     dest: /opt
     remote_src: yes
 
@@ -19,6 +32,7 @@
   template:
     src: "etc/systemd/system/prometheus_node_exporter.service.j2"
     dest: "/etc/systemd/system/prometheus_node_exporter.service"
+  register: r__node_exporter_service_file
 
 - name: prometheus node_exporter | force systemd to reread configs
   become: yes
@@ -30,3 +44,28 @@
     name: prometheus_node_exporter
     state: started
     enabled: True
+
+- name: prometheus node_exporter | restart service if the service file changed (e.g. version upgrade)
+  become: yes
+  service:
+    name: prometheus_node_exporter
+    state: restarted
+  when: r__node_exporter_service_file is changed
+
+- name: prometheus node_exporter | find installed node_exporter versions
+  become: yes
+  find:
+    paths: /opt
+    patterns: "node_exporter-*"
+    file_type: directory
+  register: r__node_exporter_dirs
+
+- name: prometheus node_exporter | remove old node_exporter versions
+  become: yes
+  file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ r__node_exporter_dirs.files }}"
+  when: item.path != '/opt/node_exporter-' ~ prometheus_node_exporter_version ~ '.linux-' ~ ('amd64' if ansible_architecture == 'x86_64' else 'arm64' if ansible_architecture == 'aarch64' else ansible_architecture)
+  loop_control:
+    label: "{{ item.path }}"
